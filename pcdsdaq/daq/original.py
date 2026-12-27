@@ -11,6 +11,7 @@ import logging
 import os
 import threading
 import time
+from collections.abc import Mapping
 from importlib import import_module
 
 from ophyd.status import Status
@@ -612,7 +613,7 @@ class Daq:
             self.config_info(self.next_config, 'Queued config:')
 
     @check_connect
-    def configure(self, events=_CONFIG_VAL, duration=_CONFIG_VAL,
+    def configure(self, d=None, *, events=_CONFIG_VAL, duration=_CONFIG_VAL,
                   record=_CONFIG_VAL, use_l3t=_CONFIG_VAL,
                   controls=_CONFIG_VAL, begin_sleep=_CONFIG_VAL):
         """
@@ -621,11 +622,21 @@ class Daq:
         All arguments omitted from the method call will default to the last
         configured value in the python session.
 
+        This accepts either keyword arguments or a dictionary of
+        configuration values as the first positional argument, matching
+        the standard ``ophyd``/``bluesky`` ``configure`` API. Keyword
+        arguments take precedence over values in the dictionary.
+
         This is the method that directly interfaces with the daq. If you simply
         want to get a configuration ready for later, use `preconfig`.
 
         Parameters
         ----------
+        d: ``dict``, optional
+            A dictionary of configuration values to apply. The keys are the
+            same as the keyword arguments listed below. If ``None`` or
+            omitted, only the keyword arguments are used.
+
         events: ``int``, optional
             If provided, the daq will run for this many events before
             stopping, unless we override in `begin`.
@@ -674,20 +685,34 @@ class Daq:
             are verbose, containing all configuration values and the timestamps
             at which they were configured, as specified by ``bluesky``.
         """
-        logger.debug('Daq.configure(events=%s, duration=%s, record=%s, '
-                     'use_l3t=%s, controls=%s, begin_sleep=%s)',
-                     events, duration, record, use_l3t, controls, begin_sleep)
+        if d is None:
+            config_kwargs = {}
+        elif isinstance(d, Mapping):
+            config_kwargs = dict(d)
+        else:
+            raise TypeError(
+                'The first positional argument to configure must be a '
+                'dictionary of configuration values or None, got '
+                f'{type(d).__name__}.'
+            )
+        # Explicit keyword arguments override values from the dictionary.
+        explicit = dict(events=events, duration=duration, record=record,
+                        use_l3t=use_l3t, controls=controls,
+                        begin_sleep=begin_sleep)
+        for key, value in explicit.items():
+            if value is not _CONFIG_VAL:
+                config_kwargs[key] = value
+
+        logger.debug('Daq.configure(%s)', config_kwargs)
         state = self.state
         if state not in ('Connected', 'Configured'):
             err = f'Cannot configure from state {state}!'
             raise StateTransitionError(err)
 
-        self._check_duration(duration)
+        self._check_duration(config_kwargs.get('duration', _CONFIG_VAL))
         old = self.read_configuration()
 
-        self.preconfig(events=events, duration=duration, record=record,
-                       use_l3t=use_l3t, controls=controls,
-                       begin_sleep=begin_sleep, show_queued_cfg=False)
+        self.preconfig(show_queued_cfg=False, **config_kwargs)
         config = self.next_config
 
         events = config['events']

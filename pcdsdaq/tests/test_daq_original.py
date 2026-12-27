@@ -6,6 +6,7 @@ import time
 from threading import Thread
 
 import pytest
+from bluesky.plan_stubs import configure as configure_stub
 from bluesky.plan_stubs import trigger_and_read
 from bluesky.plans import count
 from bluesky.preprocessors import run_wrapper, stage_wrapper
@@ -19,6 +20,24 @@ from ..sim import pydaq as sim_pydaq
 from .conftest import skip_windows
 
 logger = logging.getLogger(__name__)
+
+
+@pytest.fixture
+def portable_daq(RE, sim):
+    """
+    A simulated Daq that can be constructed on any platform.
+
+    The main `daq` fixture skips windows, but these configuration tests do not
+    need any platform-specific behavior.
+    """
+    sim_pydaq.conn_err = None
+    daq_module.BEGIN_THROTTLE = 0
+    daq = daq_module.Daq(RE=RE)
+    yield daq
+    try:
+        daq.end_run()
+    except Exception:
+        pass
 
 
 def test_connect(daq):
@@ -102,6 +121,82 @@ def test_configure(daq, sig):
         for key, value in config.items():
             assert daq.config[key] == value
         prev_config = daq.read_configuration()
+
+
+def test_configure_dict(portable_daq):
+    """
+    We expect configure to accept a dictionary of configuration values as its
+    first positional argument, like the standard ophyd/bluesky configure API.
+    We expect explicit keyword arguments to override dictionary values.
+    We expect the caller's dictionary to be left unmodified.
+    """
+    logger.debug('test_configure_dict')
+    daq = portable_daq
+    config = dict(events=240, record=True, use_l3t=True, begin_sleep=0)
+    prev_config = daq.read_configuration()
+    old, new = daq.configure(config)
+    assert old == prev_config
+    assert new == daq.read_configuration()
+    assert new != old
+    for key, value in config.items():
+        assert daq.config[key] == value
+    assert daq.config['duration'] is None
+    assert daq.config['controls'] is None
+    assert config == dict(events=240, record=True, use_l3t=True,
+                          begin_sleep=0)
+
+    # Keyword arguments take precedence over the dictionary values.
+    prev_config = daq.read_configuration()
+    old, new = daq.configure(dict(events=240, record=False), events=480)
+    assert old == prev_config
+    assert new == daq.read_configuration()
+    assert daq.config['events'] == 480
+    assert daq.config['record'] is False
+    assert daq.config['duration'] is None
+    assert daq.config['use_l3t'] is True
+
+    # Setting duration via a dictionary resets events, as with kwargs.
+    daq.configure(dict(duration=2, controls=dict(test=Dummy())))
+    assert daq.config['duration'] == 2
+    assert daq.config['events'] is None
+    assert isinstance(daq.config['controls'], dict)
+
+    # The dictionary can also be passed as the "d" keyword argument.
+    daq.configure(d=dict(events=60, record=True))
+    assert daq.config['events'] == 60
+    assert daq.config['duration'] is None
+    assert daq.config['record'] is True
+
+
+def test_configure_dict_bluesky(portable_daq, RE):
+    """
+    The RunEngine should be able to configure the daq using the standard
+    dictionary form, e.g. via the bluesky configure plan stub.
+    """
+    logger.debug('test_configure_dict_bluesky')
+    daq = portable_daq
+    daq.configure(dict(events=120))
+    RE(configure_stub(daq, dict(events=600, record=True)))
+    assert daq.config['events'] == 600
+    assert daq.config['record'] is True
+
+
+def test_configure_dict_invalid(portable_daq):
+    """
+    We expect invalid positional arguments or dictionary keys to raise a
+    TypeError without changing the configuration.
+    """
+    logger.debug('test_configure_dict_invalid')
+    daq = portable_daq
+    daq.configure(events=120, record=True)
+    prev_config = daq.read_configuration()
+    with pytest.raises(TypeError):
+        daq.configure(240)
+    with pytest.raises(TypeError):
+        daq.configure(dict(events=240, not_a_parameter=True))
+    assert daq.read_configuration() == prev_config
+    assert daq.config['events'] == 120
+    assert daq.config['record'] is True
 
 
 def test_disconnect_config(daq):
